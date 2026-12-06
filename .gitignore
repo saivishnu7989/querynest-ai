@@ -23,8 +23,10 @@ env/
 
 # Uploaded documents and generated data
 data/uploads/
-vectorstore/
-faiss_index/
+
+# Generated vector database files
+/data/vector_store/
+/faiss_index/
 
 # Streamlit secrets
 .streamlit/secrets.toml

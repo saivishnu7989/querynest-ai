@@ -1,3 +1,4 @@
 PyMuPDF==2.2
 numpy==2.4.6
 sentence-transformers==6.3.0
+faiss-cpu==1.16.1
