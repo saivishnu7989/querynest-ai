@@ -1,7 +1,11 @@
 from pathlib import Path
+import copy
 import faiss
 import numpy as np
 import json
+import os
+import shutil
+import tempfile
 
 
 class FAISSVectorStore:
@@ -60,6 +64,28 @@ class FAISSVectorStore:
         self.index.add(vectors_array)
         self.chunks.extend(new_chunks)
 
+    def create_snapshot(self) -> tuple:
+        """Create a snapshot of the current index and chunk metadata."""
+
+        return (
+            faiss.clone_index(self.index),
+            copy.deepcopy(self.chunks),
+        )
+
+    def restore_snapshot(self, snapshot: tuple) -> None:
+        """Restore the index and metadata from a previous snapshot."""
+
+        index, chunks = snapshot
+
+        if index.d != self.dimension:
+            raise ValueError("Snapshot dimension does not match vector store.")
+
+        if index.ntotal != len(chunks):
+            raise ValueError("Snapshot index and metadata counts do not match.")
+
+        self.index = index
+        self.chunks = chunks
+
     def search(
         self,
         query_embedding: np.ndarray,
@@ -111,7 +137,7 @@ class FAISSVectorStore:
         return results
 
     def save(self, directory: str | Path) -> None:
-        """Save the FAISS index and chunk metadata to disk."""
+        """Safely save the FAISS index and metadata to disk."""
 
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
@@ -119,28 +145,69 @@ class FAISSVectorStore:
         if self.index.ntotal != len(self.chunks):
             raise ValueError("FAISS index count and chunk metadata count do not match.")
 
-        # Save FAISS index
-        index_path = directory / "index.faiss"
-        faiss.write_index(self.index, str(index_path))
-
-        # Exclude embeddings because FAISS already stores them
         metadata = [
             {key: value for key, value in chunk.items() if key != "embedding"}
             for chunk in self.chunks
         ]
 
-        metadata_path = directory / "metadata.json"
+        # Create temporary directory inside the destination directory.
+        with tempfile.TemporaryDirectory(
+            prefix=".faiss-save-",
+            dir=directory,
+        ) as temporary_directory:
 
-        with metadata_path.open("w", encoding="utf-8") as file:
-            json.dump(
-                {
-                    "dimension": self.dimension,
-                    "chunks": metadata,
-                },
-                file,
-                indent=4,
-                ensure_ascii=False,
-            )
+            temp_dir = Path(temporary_directory)
+
+            temp_index = temp_dir / "index.faiss"
+            temp_metadata = temp_dir / "metadata.json"
+
+            index_path = directory / "index.faiss"
+            metadata_path = directory / "metadata.json"
+
+            # Write both new files before replacing existing files.
+            faiss.write_index(self.index, str(temp_index))
+
+            with temp_metadata.open("w", encoding="utf-8") as file:
+                json.dump(
+                    {
+                        "dimension": self.dimension,
+                        "chunks": metadata,
+                    },
+                    file,
+                    indent=4,
+                    ensure_ascii=False,
+                )
+
+            # Preserve existing files for rollback if replacement fails.
+            backup_index = temp_dir / "index_backup.faiss"
+            backup_metadata = temp_dir / "metadata_backup.json"
+
+            had_index = index_path.exists()
+            had_metadata = metadata_path.exists()
+
+            if had_index:
+                shutil.copy2(index_path, backup_index)
+
+            if had_metadata:
+                shutil.copy2(metadata_path, backup_metadata)
+
+            try:
+                os.replace(temp_index, index_path)
+                os.replace(temp_metadata, metadata_path)
+
+            except Exception:
+                # Restore the previous files.
+                if had_index:
+                    os.replace(backup_index, index_path)
+                else:
+                    index_path.unlink(missing_ok=True)
+
+                if had_metadata:
+                    os.replace(backup_metadata, metadata_path)
+                else:
+                    metadata_path.unlink(missing_ok=True)
+
+                raise
 
     @classmethod
     def load(cls, directory: str | Path) -> "FAISSVectorStore":

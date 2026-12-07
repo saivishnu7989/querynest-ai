@@ -57,6 +57,19 @@ class RAGPipeline:
 
         return sources
 
+    @staticmethod
+    def _build_retrieved_chunks(retrieved_chunks: list[dict]) -> list[dict]:
+        """Remove internal embedding vectors before returning API data."""
+
+        return [
+            {
+                key: value
+                for key, value in chunk.items()
+                if key != "embedding"
+            }
+            for chunk in retrieved_chunks
+        ]
+
     def answer_question(
         self,
         question: str,
@@ -99,5 +112,5 @@ class RAGPipeline:
             "question": question,
             "answer": answer,
             "sources": self._build_sources(retrieved_chunks),
-            "retrieved_chunks": retrieved_chunks,
+            "retrieved_chunks": self._build_retrieved_chunks(retrieved_chunks),
         }
